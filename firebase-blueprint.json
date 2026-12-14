@@ -1,0 +1,180 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated rider/driver account profile with private preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "phoneNumber": { "type": "string", "minLength": 7, "maxLength": 25, "pattern": "^[+0-9()\\s\\-]{7,25}$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "activeRole": { "type": "string", "enum": ["rider", "driver"] },
+        "stripeConnected": { "type": "boolean" },
+        "identityVerified": { "type": "boolean" },
+        "identityStatus": { "type": "string", "enum": ["unverified", "pending", "approved", "rejected"] },
+        "profilePhotoUrl": { "type": "string", "maxLength": 120000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "activeRole", "stripeConnected", "identityVerified", "identityStatus", "createdAt", "updatedAt"]
+    },
+    "IdentityVerification": {
+      "title": "IdentityVerification",
+      "description": "Anti-fraud profile photo and valid government ID submission for both riders and drivers.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 200 },
+        "phoneNumber": { "type": "string", "minLength": 7, "maxLength": 25, "pattern": "^[+0-9()\\s\\-]{7,25}$" },
+        "roleAtSubmission": { "type": "string", "enum": ["rider", "driver"] },
+        "verificationType": { "type": "string", "enum": ["profile_photo", "valid_id", "both"] },
+        "idKind": { "type": "string", "enum": ["ghana_card", "passport", "drivers_license", "voters_id"] },
+        "idNumber": { "type": "string", "maxLength": 40 },
+        "profilePhotoUrl": { "type": "string", "maxLength": 120000 },
+        "idDocumentUrl": { "type": "string", "maxLength": 150000 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userName", "userEmail", "phoneNumber", "roleAtSubmission", "verificationType", "status", "createdAt", "updatedAt"]
+    },
+    "DriverProfile": {
+      "title": "DriverProfile",
+      "description": "Operational driver status, verification flag, and live coordinates.",
+      "type": "object",
+      "properties": {
+        "driverId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "verified": { "type": "boolean" },
+        "online": { "type": "boolean" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "city": { "type": "string", "enum": ["accra", "default", "nyc", "lagos"] },
+        "earningsCents": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["driverId", "driverName", "verified", "online", "lat", "lng", "city", "earningsCents", "updatedAt"]
+    },
+    "DriverDocument": {
+      "title": "DriverDocument",
+      "description": "Driver compliance verification document submitted for admin review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "kind": { "type": "string", "enum": ["license", "registration", "insurance", "selfie"] },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "driverId", "driverName", "kind", "fileName", "status", "createdAt", "updatedAt"]
+    },
+    "Ride": {
+      "title": "Ride",
+      "description": "Ride request, live tracking coordinates, Ghana Cedis fare breakdown, and lifecycle status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "riderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "riderName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "driverId": { "type": "string", "maxLength": 128 },
+        "driverName": { "type": "string", "maxLength": 100 },
+        "pickup": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "dropoff": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "pickupLat": { "type": "number" },
+        "pickupLng": { "type": "number" },
+        "dropoffLat": { "type": "number" },
+        "dropoffLng": { "type": "number" },
+        "city": { "type": "string", "enum": ["accra", "default", "nyc", "lagos"] },
+        "distanceKm": { "type": "number" },
+        "durationMin": { "type": "number" },
+        "surge": { "type": "number" },
+        "status": { "type": "string", "enum": ["requested", "accepted", "arrived", "in_progress", "completed", "cancelled"] },
+        "fareCents": { "type": "number" },
+        "commissionCents": { "type": "number" },
+        "driverPayoutCents": { "type": "number" },
+        "fareBreakdown": { "type": "object" },
+        "paymentStatus": { "type": "string", "enum": ["unpaid", "paid"] },
+        "driverLat": { "type": "number" },
+        "driverLng": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "riderId", "riderName", "pickup", "dropoff",
+        "pickupLat", "pickupLng", "dropoffLat", "dropoffLng",
+        "city", "distanceKm", "durationMin", "surge", "status",
+        "fareCents", "commissionCents", "driverPayoutCents", "fareBreakdown",
+        "paymentStatus", "createdAt", "updatedAt"
+      ]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Ride fare settlement and driver payout split record in Ghana Cedis (GHS).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "rideId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "riderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "driverId": { "type": "string", "maxLength": 128 },
+        "amountCents": { "type": "number" },
+        "commissionCents": { "type": "number" },
+        "driverPayoutCents": { "type": "number" },
+        "currency": { "type": "string", "enum": ["ghs", "usd"] },
+        "status": { "type": "string", "enum": ["succeeded"] },
+        "transferStatus": { "type": "string", "enum": ["transferred", "pending_onboarding"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "rideId", "riderId", "amountCents", "commissionCents", "driverPayoutCents", "currency", "status", "transferStatus", "createdAt"]
+    },
+    "TariffConfig": {
+      "title": "TariffConfig",
+      "description": "Admin-editable city fare tables and platform commission percentage in GHS pesewas.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "commissionPct": { "type": "number" },
+        "cities": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 200 }
+      },
+      "required": ["id", "commissionPct", "cities", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Private user account profiles and preferences."
+    },
+    "/driver_profiles/{driverId}": {
+      "schema": { "$ref": "#/entities/DriverProfile" },
+      "description": "Driver availability, verification state, and live coordinates."
+    },
+    "/driver_documents/{docId}": {
+      "schema": { "$ref": "#/entities/DriverDocument" },
+      "description": "Driver verification documents queued for admin review."
+    },
+    "/rides/{rideId}": {
+      "schema": { "$ref": "#/entities/Ride" },
+      "description": "Active and historical rides with fare breakdown and live status."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "Completed ride payments and driver payout transfers in GHS."
+    },
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/TariffConfig" },
+      "description": "Platform-wide tariff tables and commission rules editable by admins."
+    },
+    "/identity_verifications/{userId}": {
+      "schema": { "$ref": "#/entities/IdentityVerification" },
+      "description": "Private anti-fraud profile photo and valid ID verification packets reviewed by admins."
+    }
+  }
+}

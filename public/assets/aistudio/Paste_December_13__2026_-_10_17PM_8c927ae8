@@ -1,0 +1,1909 @@
+#!/usr/bin/env bash
+# setup.sh — writes the full rideapp project (backend + mobile) to disk.
+# Usage: bash setup.sh   (run inside an empty folder)
+set -euo pipefail
+
+mkdir -p rideapp-server/src/db rideapp-server/src/routes rideapp-server/src/ws
+mkdir -p mobile/src/theme mobile/src/store mobile/src/components mobile/src/location
+mkdir -p mobile/src/screens/rider mobile/src/screens/driver
+
+# ============================================================
+# BACKEND
+# ============================================================
+
+cat > rideapp-server/package.json <<'EOF'
+{
+  "name": "rideapp-server",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "ts-node src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "expo-server-sdk": "^3.10.0",
+    "express": "^4.19.2",
+    "express-rate-limit": "^7.4.0",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.12.0",
+    "pino": "^9.3.2",
+    "pino-http": "^10.2.0",
+    "redis": "^4.7.0",
+    "stripe": "^16.9.0",
+    "uuid": "^10.0.0",
+    "ws": "^8.18.0",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/jsonwebtoken": "^9.0.6",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^20.14.10",
+    "@types/pg": "^8.11.6",
+    "@types/ws": "^8.5.10",
+    "ts-node": "^10.9.2",
+    "typescript": "^5.5.3"
+  }
+}
+EOF
+
+cat > rideapp-server/tsconfig.json <<'EOF'
+{
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "outDir": "dist",
+    "rootDir": "src",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true
+  },
+  "include": ["src"]
+}
+EOF
+
+cat > rideapp-server/.env <<'EOF'
+PORT=4000
+DATABASE_URL=postgres://postgres:postgres@localhost:5432/rideapp
+REDIS_URL=redis://localhost:6379
+JWT_SECRET=replace-with-a-32-char-secret-change-me-now
+ADMIN_SECRET=replace-with-admin-secret-16chars
+STRIPE_SECRET=sk_test_xxx
+STRIPE_WEBHOOK_SECRET=whsec_xxx
+APP_ORIGIN=*
+LOG_LEVEL=info
+EOF
+
+cat > rideapp-server/docker-compose.yml <<'EOF'
+version: '3.9'
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: rideapp
+    ports: ['5432:5432']
+    volumes: ['pgdata:/var/lib/postgresql/data']
+  redis:
+    image: redis:7
+    ports: ['6379:6379']
+volumes:
+  pgdata:
+EOF
+
+cat > rideapp-server/Dockerfile <<'EOF'
+FROM node:20-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm ci
+COPY . .
+RUN npx tsc
+CMD ["node", "dist/index.js"]
+EOF
+
+cat > rideapp-server/Caddyfile <<'EOF'
+api.yourdomain.com {
+  reverse_proxy api:4000
+}
+EOF
+
+cat > rideapp-server/src/config.ts <<'EOF'
+import { z } from 'zod';
+import dotenv from 'dotenv';
+dotenv.config();
+
+const schema = z.object({
+  PORT: z.string().default('4000'),
+  DATABASE_URL: z.string(),
+  REDIS_URL: z.string(),
+  JWT_SECRET: z.string().min(32),
+  ADMIN_SECRET: z.string().min(16),
+  STRIPE_SECRET: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  APP_ORIGIN: z.string().default('*'),
+  LOG_LEVEL: z.string().default('info'),
+});
+
+export const config = schema.parse(process.env);
+EOF
+
+cat > rideapp-server/src/log.ts <<'EOF'
+import pino from 'pino';
+import { config } from './config';
+export const log = pino({ level: config.LOG_LEVEL });
+EOF
+
+cat > rideapp-server/src/db/schema.sql <<'EOF'
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
+CREATE TABLE IF NOT EXISTS users (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  email TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  password_hash TEXT NOT NULL,
+  roles TEXT[] NOT NULL DEFAULT ARRAY['rider'],
+  push_token TEXT,
+  stripe_customer_id TEXT,
+  stripe_connect_id TEXT,
+  connect_onboarded BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS rides (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  rider_id UUID NOT NULL REFERENCES users(id),
+  driver_id UUID REFERENCES users(id),
+  pickup TEXT NOT NULL,
+  dropoff TEXT NOT NULL,
+  pickup_lat DOUBLE PRECISION,
+  pickup_lng DOUBLE PRECISION,
+  dropoff_lat DOUBLE PRECISION,
+  dropoff_lng DOUBLE PRECISION,
+  distance_km DOUBLE PRECISION,
+  duration_min DOUBLE PRECISION,
+  surge DOUBLE PRECISION DEFAULT 1.0,
+  status TEXT NOT NULL DEFAULT 'requested',
+  fare_cents INT,
+  commission_cents INT,
+  driver_payout_cents INT,
+  fare_breakdown JSONB,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS rides_status_idx ON rides(status);
+CREATE INDEX IF NOT EXISTS rides_rider_idx ON rides(rider_id);
+CREATE INDEX IF NOT EXISTS rides_driver_idx ON rides(driver_id);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  ride_id UUID NOT NULL REFERENCES rides(id),
+  rider_id UUID NOT NULL REFERENCES users(id),
+  driver_id UUID REFERENCES users(id),
+  amount_cents INT NOT NULL,
+  commission_cents INT NOT NULL,
+  currency TEXT NOT NULL DEFAULT 'usd',
+  status TEXT NOT NULL DEFAULT 'requires_payment',
+  stripe_payment_intent TEXT,
+  stripe_transfer_id TEXT,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS driver_documents (
+  id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+  driver_id UUID NOT NULL REFERENCES users(id),
+  kind TEXT NOT NULL,
+  file_url TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  reviewer_note TEXT,
+  expires_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS driver_status (
+  driver_id UUID PRIMARY KEY REFERENCES users(id),
+  verified BOOLEAN DEFAULT FALSE,
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+EOF
+
+cat > rideapp-server/src/db/index.ts <<'EOF'
+import { Pool } from 'pg';
+import fs from 'fs';
+import path from 'path';
+import { config } from '../config';
+
+export const pool = new Pool({ connectionString: config.DATABASE_URL });
+
+export async function initDb() {
+  const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+  await pool.query(sql);
+  console.log('[db] schema ready');
+}
+EOF
+
+cat > rideapp-server/src/auth.ts <<'EOF'
+import jwt from 'jsonwebtoken';
+import { Request, Response, NextFunction } from 'express';
+import { config } from './config';
+
+const SECRET = config.JWT_SECRET;
+export type JwtPayload = { userId: string; roles: string[] };
+
+export function signToken(payload: JwtPayload) {
+  return jwt.sign(payload, SECRET, { expiresIn: '30d' });
+}
+
+export function authRequired(req: Request, res: Response, next: NextFunction) {
+  const header = req.headers.authorization;
+  if (!header?.startsWith('Bearer ')) return res.status(401).json({ error: 'no token' });
+  try {
+    const payload = jwt.verify(header.slice(7), SECRET) as JwtPayload;
+    (req as any).user = payload;
+    next();
+  } catch {
+    return res.status(401).json({ error: 'invalid token' });
+  }
+}
+
+export function requireRole(role: 'rider' | 'driver') {
+  return (req: Request, res: Response, next: NextFunction) => {
+    const user = (req as any).user as JwtPayload;
+    if (!user?.roles?.includes(role)) return res.status(403).json({ error: `requires ${role} role` });
+    next();
+  };
+}
+EOF
+
+cat > rideapp-server/src/fare.ts <<'EOF'
+export type FareInput = {
+  distanceKm: number;
+  durationMin: number;
+  surge?: number;
+  city?: 'default' | 'nyc' | 'lagos';
+};
+
+const TABLES = {
+  default: { baseCents: 250, perKmCents: 120, perMinCents: 30, minCents: 500, bookingFeeCents: 150 },
+  nyc:     { baseCents: 300, perKmCents: 180, perMinCents: 50, minCents: 800, bookingFeeCents: 250 },
+  lagos:   { baseCents: 200, perKmCents: 80,  perMinCents: 15, minCents: 400, bookingFeeCents: 100 },
+} as const;
+
+export function computeFare(input: FareInput) {
+  const t = TABLES[input.city ?? 'default'];
+  const surge = Math.max(1, input.surge ?? 1);
+  const distanceCents = Math.round(input.distanceKm * t.perKmCents);
+  const timeCents = Math.round(input.durationMin * t.perMinCents);
+  const raw = t.baseCents + distanceCents + timeCents;
+  const surged = Math.round(raw * surge);
+  const subtotal = Math.max(surged, t.minCents) + t.bookingFeeCents;
+  const commissionCents = Math.round(subtotal * 0.2);
+  const driverPayoutCents = subtotal - commissionCents;
+  return {
+    totalCents: subtotal,
+    commissionCents,
+    driverPayoutCents,
+    breakdown: { base: t.baseCents, distance: distanceCents, time: timeCents, bookingFee: t.bookingFeeCents, surge },
+  };
+}
+
+export function haversineKm(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  const R = 6371;
+  const dLat = ((b.lat - a.lat) * Math.PI) / 180;
+  const dLng = ((b.lng - a.lng) * Math.PI) / 180;
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+export function estimateDurationMin(distanceKm: number) {
+  return Math.max(2, Math.round((distanceKm / 25) * 60));
+}
+EOF
+
+cat > rideapp-server/src/matching.ts <<'EOF'
+import { createClient } from 'redis';
+import { config } from './config';
+
+export const redis = createClient({ url: config.REDIS_URL });
+redis.connect().catch((e) => console.error('[redis]', e));
+
+const KEY = 'drivers:geo';
+const ONLINE_KEY = 'drivers:online';
+
+export async function setDriverOnline(driverId: string, lat: number, lng: number) {
+  await redis.geoAdd(KEY, { longitude: lng, latitude: lat, member: driverId });
+  await redis.hSet(ONLINE_KEY, driverId, '1');
+}
+
+export async function setDriverOffline(driverId: string) {
+  await redis.zRem(KEY, driverId);
+  await redis.hDel(ONLINE_KEY, driverId);
+}
+
+export async function updateDriverLocation(driverId: string, lat: number, lng: number) {
+  await redis.geoAdd(KEY, { longitude: lng, latitude: lat, member: driverId });
+}
+
+export async function findNearbyDrivers(lat: number, lng: number, radiusKm: number) {
+  const results = await redis.geoRadius(KEY, { longitude: lng, latitude: lat }, radiusKm, 'km', { WITHCOORD: true });
+  return results.map((r: any) => ({ driverId: r.member, lat: r.coordinates?.latitude, lng: r.coordinates?.longitude }));
+}
+EOF
+
+cat > rideapp-server/src/push.ts <<'EOF'
+import Expo from 'expo-server-sdk';
+import { pool } from './db';
+
+const expo = new Expo();
+
+export async function savePushToken(userId: string, token: string) {
+  await pool.query(`UPDATE users SET push_token=$1 WHERE id=$2`, [token, userId]);
+}
+
+export async function sendPush(userId: string, title: string, body: string, data: Record<string, any> = {}) {
+  const row = (await pool.query(`SELECT push_token FROM users WHERE id=$1`, [userId])).rows[0];
+  const token = row?.push_token;
+  if (!token || !Expo.isExpoPushToken(token)) return;
+  try {
+    await expo.sendPushNotificationsAsync([{ to: token, sound: 'default', title, body, data }]);
+  } catch (e) {
+    console.error('[push]', e);
+  }
+}
+EOF
+
+cat > rideapp-server/src/stripe.ts <<'EOF'
+import Stripe from 'stripe';
+import { pool } from './db';
+import { config } from './config';
+
+export const stripe = new Stripe(config.STRIPE_SECRET || 'sk_test_dummy', { apiVersion: '2024-06-20' as any });
+
+export async function ensureCustomer(userId: string): Promise<string> {
+  const row = (await pool.query(`SELECT stripe_customer_id FROM users WHERE id=$1`, [userId])).rows[0];
+  if (row?.stripe_customer_id) return row.stripe_customer_id;
+  const customer = await stripe.customers.create({ metadata: { userId } });
+  await pool.query(`UPDATE users SET stripe_customer_id=$1 WHERE id=$2`, [customer.id, userId]);
+  return customer.id;
+}
+
+export async function createConnectOnboarding(userId: string, email: string) {
+  const row = (await pool.query(`SELECT stripe_connect_id FROM users WHERE id=$1`, [userId])).rows[0];
+  let accountId = row?.stripe_connect_id;
+  if (!accountId) {
+    const account = await stripe.accounts.create({ type: 'express', email, metadata: { userId } });
+    accountId = account.id;
+    await pool.query(`UPDATE users SET stripe_connect_id=$1 WHERE id=$2`, [accountId, userId]);
+  }
+  const link = await stripe.accountLinks.create({
+    account: accountId,
+    refresh_url: 'https://example.com/refresh',
+    return_url: 'https://example.com/return',
+    type: 'account_onboarding',
+  });
+  return { accountId, url: link.url };
+}
+EOF
+
+cat > rideapp-server/src/ws/hub.ts <<'EOF'
+import { WebSocketServer, WebSocket } from 'ws';
+import { Server } from 'http';
+import jwt from 'jsonwebtoken';
+import { config } from '../config';
+import { updateDriverLocation } from '../matching';
+
+type Client = { ws: WebSocket; userId: string; roles: string[] };
+const clients: Map<string, Set<Client>> = new Map();
+const trackedDrivers: Map<string, Set<string>> = new Map();
+
+export function attachWs(server: Server) {
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (ws, req) => {
+    const url = new URL(req.url!, `http://${req.headers.host}`);
+    const token = url.searchParams.get('token');
+    if (!token) return ws.close(4001, 'no token');
+    let payload: any;
+    try {
+      payload = jwt.verify(token, config.JWT_SECRET);
+    } catch {
+      return ws.close(4001, 'bad token');
+    }
+
+    const client: Client = { ws, userId: payload.userId, roles: payload.roles };
+    if (!clients.has(client.userId)) clients.set(client.userId, new Set());
+    clients.get(client.userId)!.add(client);
+
+    ws.on('close', () => {
+      clients.get(client.userId)?.delete(client);
+      if (clients.get(client.userId)?.size === 0) clients.delete(client.userId);
+    });
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'location' && client.roles.includes('driver')) {
+          updateDriverLocation(client.userId, msg.lat, msg.lng).catch(() => {});
+        }
+        if (msg.type === 'track' && msg.driverId) {
+          trackDriver(msg.driverId, client.userId);
+        }
+      } catch {}
+    });
+
+    ws.send(JSON.stringify({ type: 'hello', userId: client.userId }));
+  });
+}
+
+function send(userId: string, msg: any) {
+  clients.get(userId)?.forEach((c) => {
+    if (c.ws.readyState === WebSocket.OPEN) c.ws.send(JSON.stringify(msg));
+  });
+}
+
+export function publishToDriver(driverId: string, msg: any) { send(driverId, msg); }
+export function publishToRider(riderId: string, msg: any) { send(riderId, msg); }
+
+export function publishDriverLocation(driverId: string, lat: number, lng: number) {
+  const riders = trackedDrivers.get(driverId);
+  if (!riders) return;
+  riders.forEach((riderId) => send(riderId, { type: 'driver_location', driverId, lat, lng }));
+}
+
+export function trackDriver(driverId: string, riderId: string) {
+  if (!trackedDrivers.has(driverId)) trackedDrivers.set(driverId, new Set());
+  trackedDrivers.get(driverId)!.add(riderId);
+}
+EOF
+
+cat > rideapp-server/src/routes/auth.ts <<'EOF'
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import jwt from 'jsonwebtoken';
+import { pool } from '../db';
+import { signToken } from '../auth';
+import { config } from '../config';
+
+const router = Router();
+
+const signupSchema = z.object({
+  email: z.string().email(),
+  name: z.string().min(1),
+  password: z.string().min(6),
+  roles: z.array(z.enum(['rider', 'driver'])).min(1).default(['rider']),
+});
+
+router.post('/signup', async (req, res) => {
+  const parsed = signupSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const { email, name, password, roles } = parsed.data;
+  const hash = await bcrypt.hash(password, 10);
+  try {
+    const result = await pool.query(
+      `INSERT INTO users (email, name, password_hash, roles) VALUES ($1,$2,$3,$4) RETURNING id, email, name, roles`,
+      [email, name, hash, roles]
+    );
+    const user = result.rows[0];
+    const token = signToken({ userId: user.id, roles: user.roles });
+    res.json({ token, user });
+  } catch (e: any) {
+    if (e.code === '23505') return res.status(409).json({ error: 'email exists' });
+    res.status(500).json({ error: 'signup failed' });
+  }
+});
+
+const loginSchema = z.object({ email: z.string().email(), password: z.string() });
+
+router.post('/login', async (req, res) => {
+  const parsed = loginSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'bad payload' });
+  const { email, password } = parsed.data;
+  const result = await pool.query(`SELECT * FROM users WHERE email=$1`, [email]);
+  const user = result.rows[0];
+  if (!user) return res.status(401).json({ error: 'invalid credentials' });
+  const ok = await bcrypt.compare(password, user.password_hash);
+  if (!ok) return res.status(401).json({ error: 'invalid credentials' });
+  const token = signToken({ userId: user.id, roles: user.roles });
+  res.json({ token, user: { id: user.id, email: user.email, name: user.name, roles: user.roles } });
+});
+
+router.get('/me', async (req, res) => {
+  const header = req.headers.authorization;
+  if (!header) return res.status(401).json({ error: 'no token' });
+  try {
+    const payload = jwt.verify(header.slice(7), config.JWT_SECRET) as any;
+    const result = await pool.query(`SELECT id, email, name, roles FROM users WHERE id=$1`, [payload.userId]);
+    res.json({ user: result.rows[0] });
+  } catch {
+    res.status(401).json({ error: 'invalid' });
+  }
+});
+
+export default router;
+EOF
+
+cat > rideapp-server/src/routes/rides.ts <<'EOF'
+import { Router } from 'express';
+import { z } from 'zod';
+import { pool } from '../db';
+import { authRequired, requireRole } from '../auth';
+import { publishToDriver, publishToRider } from '../ws/hub';
+import { computeFare, haversineKm, estimateDurationMin } from '../fare';
+import { findNearbyDrivers } from '../matching';
+import { sendPush } from '../push';
+
+const router = Router();
+router.use(authRequired);
+
+const createSchema = z.object({
+  pickup: z.string().min(1),
+  dropoff: z.string().min(1),
+  pickupLat: z.number().optional(),
+  pickupLng: z.number().optional(),
+  dropoffLat: z.number().optional(),
+  dropoffLng: z.number().optional(),
+  surge: z.number().min(1).optional(),
+  city: z.enum(['default', 'nyc', 'lagos']).optional(),
+});
+
+router.post('/estimate', requireRole('rider'), async (req, res) => {
+  const parsed = createSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const d = parsed.data;
+  if (d.pickupLat == null || d.pickupLng == null || d.dropoffLat == null || d.dropoffLng == null) {
+    return res.status(400).json({ error: 'need coords' });
+  }
+  const distanceKm = haversineKm({ lat: d.pickupLat, lng: d.pickupLng }, { lat: d.dropoffLat, lng: d.dropoffLng });
+  const durationMin = estimateDurationMin(distanceKm);
+  const fare = computeFare({ distanceKm, durationMin, surge: d.surge, city: d.city });
+  res.json({ estimate: { ...fare, distanceKm, durationMin } });
+});
+
+router.post('/', requireRole('rider'), async (req, res) => {
+  const parsed = createSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const d = parsed.data;
+  const riderId = (req as any).user.userId;
+
+  let distanceKm: number | undefined;
+  let durationMin: number | undefined;
+  let fare: ReturnType<typeof computeFare> | undefined;
+
+  if (d.pickupLat != null && d.pickupLng != null && d.dropoffLat != null && d.dropoffLng != null) {
+    distanceKm = haversineKm({ lat: d.pickupLat, lng: d.pickupLng }, { lat: d.dropoffLat, lng: d.dropoffLng });
+    durationMin = estimateDurationMin(distanceKm);
+    fare = computeFare({ distanceKm, durationMin, surge: d.surge, city: d.city });
+  }
+
+  const result = await pool.query(
+    `INSERT INTO rides
+      (rider_id, pickup, dropoff, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng,
+       distance_km, duration_min, surge, fare_cents, commission_cents, driver_payout_cents, fare_breakdown)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+     RETURNING *`,
+    [
+      riderId, d.pickup, d.dropoff,
+      d.pickupLat ?? null, d.pickupLng ?? null,
+      d.dropoffLat ?? null, d.dropoffLng ?? null,
+      distanceKm ?? null, durationMin ?? null, d.surge ?? 1.0,
+      fare?.totalCents ?? null, fare?.commissionCents ?? null,
+      fare?.driverPayoutCents ?? null, fare ? JSON.stringify(fare.breakdown) : null,
+    ]
+  );
+  const ride = result.rows[0];
+
+  if (d.pickupLat && d.pickupLng) {
+    const drivers = await findNearbyDrivers(d.pickupLat, d.pickupLng, 10);
+    drivers.forEach((x: any) => publishToDriver(x.driverId, { type: 'ride_offer', ride }));
+  }
+
+  res.json({ ride });
+});
+
+router.get('/:id', async (req, res) => {
+  const ride = (await pool.query(`SELECT * FROM rides WHERE id=$1`, [req.params.id])).rows[0];
+  if (!ride) return res.status(404).json({ error: 'not found' });
+  res.json({ ride });
+});
+
+router.post('/:id/accept', requireRole('driver'), async (req, res) => {
+  const driverId = (req as any).user.userId;
+  const result = await pool.query(
+    `UPDATE rides SET driver_id=$1, status='accepted', updated_at=NOW()
+     WHERE id=$2 AND status='requested' RETURNING *`,
+    [driverId, req.params.id]
+  );
+  if (!result.rows[0]) return res.status(409).json({ error: 'ride not available' });
+  const ride = result.rows[0];
+  publishToRider(ride.rider_id, { type: 'ride_accepted', ride });
+  sendPush(ride.rider_id, 'Driver on the way', `Your driver accepted ride ${ride.id.slice(0, 6)}`, {
+    type: 'ride_accepted', rideId: ride.id,
+  }).catch(() => {});
+  res.json({ ride });
+});
+
+router.post('/:id/decline', requireRole('driver'), async (_req, res) => res.json({ ok: true }));
+
+const statusSchema = z.object({ status: z.enum(['arrived', 'in_progress', 'completed', 'cancelled']) });
+
+router.patch('/:id/status', async (req, res) => {
+  const parsed = statusSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'bad status' });
+  const user = (req as any).user;
+  const ride = (await pool.query(`SELECT * FROM rides WHERE id=$1`, [req.params.id])).rows[0];
+  if (!ride) return res.status(404).json({ error: 'not found' });
+  const isRider = ride.rider_id === user.userId;
+  const isDriver = ride.driver_id === user.userId;
+  if (!isRider && !isDriver) return res.status(403).json({ error: 'forbidden' });
+
+  const result = await pool.query(
+    `UPDATE rides SET status=$1, updated_at=NOW() WHERE id=$2 RETURNING *`,
+    [parsed.data.status, req.params.id]
+  );
+  const updated = result.rows[0];
+  publishToRider(updated.rider_id, { type: 'ride_update', ride: updated });
+  if (updated.driver_id) publishToDriver(updated.driver_id, { type: 'ride_update', ride: updated });
+
+  if (parsed.data.status === 'arrived') {
+    sendPush(updated.rider_id, 'Driver arrived', 'Your driver is at the pickup point', { type: 'arrived', rideId: updated.id }).catch(() => {});
+  }
+  if (parsed.data.status === 'completed' && updated.driver_id) {
+    sendPush(updated.driver_id, 'Trip completed', `You earned $${((updated.driver_payout_cents ?? 0) / 100).toFixed(2)}`, { type: 'completed', rideId: updated.id }).catch(() => {});
+  }
+  res.json({ ride: updated });
+});
+
+export default router;
+EOF
+
+cat > rideapp-server/src/routes/drivers.ts <<'EOF'
+import { Router } from 'express';
+import { z } from 'zod';
+import { authRequired, requireRole } from '../auth';
+import { pool } from '../db';
+import { setDriverOnline, setDriverOffline, updateDriverLocation } from '../matching';
+import { publishDriverLocation } from '../ws/hub';
+
+const router = Router();
+router.use(authRequired, requireRole('driver'));
+
+const locSchema = z.object({ lat: z.number(), lng: z.number() });
+
+router.post('/online', async (req, res) => {
+  const parsed = locSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'need lat/lng' });
+  const driverId = (req as any).user.userId;
+  const status = (await pool.query(`SELECT verified FROM driver_status WHERE driver_id=$1`, [driverId])).rows[0];
+  if (!status?.verified) return res.status(403).json({ error: 'driver not verified' });
+  await setDriverOnline(driverId, parsed.data.lat, parsed.data.lng);
+  res.json({ ok: true });
+});
+
+router.post('/offline', async (req, res) => {
+  await setDriverOffline((req as any).user.userId);
+  res.json({ ok: true });
+});
+
+router.post('/location', async (req, res) => {
+  const parsed = locSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'need lat/lng' });
+  const driverId = (req as any).user.userId;
+  await updateDriverLocation(driverId, parsed.data.lat, parsed.data.lng);
+  publishDriverLocation(driverId, parsed.data.lat, parsed.data.lng);
+  res.json({ ok: true });
+});
+
+export default router;
+EOF
+
+cat > rideapp-server/src/routes/push.ts <<'EOF'
+import { Router } from 'express';
+import { z } from 'zod';
+import { authRequired } from '../auth';
+import { savePushToken } from '../push';
+
+const router = Router();
+router.use(authRequired);
+
+const schema = z.object({ token: z.string().min(1) });
+
+router.post('/register', async (req, res) => {
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'bad token' });
+  await savePushToken((req as any).user.userId, parsed.data.token);
+  res.json({ ok: true });
+});
+
+export default router;
+EOF
+
+cat > rideapp-server/src/routes/payments.ts <<'EOF'
+import { Router, raw } from 'express';
+import { z } from 'zod';
+import { authRequired, requireRole } from '../auth';
+import { pool } from '../db';
+import { stripe, ensureCustomer, createConnectOnboarding } from '../stripe';
+import { config } from '../config';
+
+const router = Router();
+
+export function paymentsWebhookRouter() {
+  const r = Router();
+  r.post('/stripe/webhook', raw({ type: 'application/json' }), async (req, res) => {
+    const sig = req.headers['stripe-signature'] as string;
+    let event: any;
+    try {
+      event = stripe.webhooks.constructEvent(req.body, sig, config.STRIPE_WEBHOOK_SECRET || '');
+    } catch (e: any) {
+      return res.status(400).send(`Webhook Error: ${e.message}`);
+    }
+
+    if (event.type === 'payment_intent.succeeded') {
+      const intent = event.data.object as any;
+      const rideId = intent.metadata.rideId;
+      if (rideId) {
+        await pool.query(`UPDATE payments SET status='succeeded', stripe_payment_intent=$1 WHERE ride_id=$2`, [intent.id, rideId]);
+        const pay = (await pool.query(`SELECT * FROM payments WHERE ride_id=$1`, [rideId])).rows[0];
+        if (pay?.driver_id) {
+          const driver = (await pool.query(`SELECT stripe_connect_id FROM users WHERE id=$1`, [pay.driver_id])).rows[0];
+          if (driver?.stripe_connect_id) {
+            const transfer = await stripe.transfers.create({
+              amount: pay.amount_cents - pay.commission_cents,
+              currency: pay.currency,
+              destination: driver.stripe_connect_id,
+              metadata: { rideId },
+            });
+            await pool.query(`UPDATE payments SET stripe_transfer_id=$1 WHERE id=$2`, [transfer.id, pay.id]);
+          }
+        }
+      }
+    }
+    res.json({ received: true });
+  });
+  return r;
+}
+
+router.use(authRequired);
+
+router.post('/intent', requireRole('rider'), async (req, res) => {
+  const schema = z.object({ rideId: z.string().uuid() });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'bad payload' });
+  const riderId = (req as any).user.userId;
+  const ride = (await pool.query(`SELECT * FROM rides WHERE id=$1 AND rider_id=$2`, [parsed.data.rideId, riderId])).rows[0];
+  if (!ride) return res.status(404).json({ error: 'ride not found' });
+  if (!ride.fare_cents) return res.status(400).json({ error: 'no fare yet' });
+
+  const customer = await ensureCustomer(riderId);
+  const intent = await stripe.paymentIntents.create({
+    amount: ride.fare_cents,
+    currency: 'usd',
+    customer,
+    metadata: { rideId: ride.id },
+    automatic_payment_methods: { enabled: true },
+  });
+
+  await pool.query(
+    `INSERT INTO payments (ride_id, rider_id, driver_id, amount_cents, commission_cents, status, stripe_payment_intent)
+     VALUES ($1,$2,$3,$4,$5,'requires_payment',$6)`,
+    [ride.id, riderId, ride.driver_id, ride.fare_cents, ride.commission_cents ?? 0, intent.id]
+  );
+
+  res.json({ clientSecret: intent.client_secret });
+});
+
+router.post('/connect/onboard', requireRole('driver'), async (req, res) => {
+  const user = (req as any).user;
+  const me = (await pool.query(`SELECT email FROM users WHERE id=$1`, [user.userId])).rows[0];
+  const { url, accountId } = await createConnectOnboarding(user.userId, me.email);
+  res.json({ url, accountId });
+});
+
+export default router;
+EOF
+
+cat > rideapp-server/src/routes/documents.ts <<'EOF'
+import { Router } from 'express';
+import multer from 'multer';
+import path from 'path';
+import crypto from 'crypto';
+import { z } from 'zod';
+import { authRequired, requireRole } from '../auth';
+import { pool } from '../db';
+import { config } from '../config';
+
+const router = Router();
+router.use(authRequired, requireRole('driver'));
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: path.join(process.cwd(), 'uploads'),
+    filename: (_req, file, cb) => cb(null, crypto.randomUUID() + path.extname(file.originalname)),
+  }),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+const kindSchema = z.object({ kind: z.enum(['license', 'registration', 'insurance', 'selfie']) });
+
+router.post('/upload', upload.single('file'), async (req, res) => {
+  const parsed = kindSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: 'bad kind' });
+  if (!req.file) return res.status(400).json({ error: 'no file' });
+  const driverId = (req as any).user.userId;
+  const url = `/uploads/${req.file.filename}`;
+  const row = await pool.query(
+    `INSERT INTO driver_documents (driver_id, kind, file_url) VALUES ($1,$2,$3) RETURNING *`,
+    [driverId, parsed.data.kind, url]
+  );
+  res.json({ document: row.rows[0] });
+});
+
+router.get('/mine', async (req, res) => {
+  const driverId = (req as any).user.userId;
+  const docs = (await pool.query(`SELECT * FROM driver_documents WHERE driver_id=$1 ORDER BY created_at DESC`, [driverId])).rows;
+  const status = (await pool.query(`SELECT verified FROM driver_status WHERE driver_id=$1`, [driverId])).rows[0];
+  res.json({ documents: docs, verified: status?.verified ?? false });
+});
+
+export function adminDocumentsRouter() {
+  const r = Router();
+  r.use((req, res, next) => {
+    if (req.headers['x-admin-secret'] !== config.ADMIN_SECRET) return res.status(403).json({ error: 'forbidden' });
+    next();
+  });
+
+  r.get('/pending', async (_req, res) => {
+    const rows = (await pool.query(`SELECT * FROM driver_documents WHERE status='pending' ORDER BY created_at ASC`)).rows;
+    res.json({ documents: rows });
+  });
+
+  const reviewSchema = z.object({ status: z.enum(['approved', 'rejected']), note: z.string().optional() });
+
+  r.post('/:id/review', async (req, res) => {
+    const parsed = reviewSchema.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ error: 'bad payload' });
+    const doc = (await pool.query(
+      `UPDATE driver_documents SET status=$1, reviewer_note=$2 WHERE id=$3 RETURNING *`,
+      [parsed.data.status, parsed.data.note ?? null, req.params.id]
+    )).rows[0];
+    if (!doc) return res.status(404).json({ error: 'not found' });
+
+    const required = ['license', 'registration', 'insurance', 'selfie'];
+    const approved = (await pool.query(
+      `SELECT kind FROM driver_documents WHERE driver_id=$1 AND status='approved'`,
+      [doc.driver_id]
+    )).rows.map((r: any) => r.kind);
+    const allApproved = required.every((k) => approved.includes(k));
+
+    if (allApproved) {
+      await pool.query(
+        `INSERT INTO driver_status (driver_id, verified) VALUES ($1, true)
+         ON CONFLICT (driver_id) DO UPDATE SET verified=true, updated_at=NOW()`,
+        [doc.driver_id]
+      );
+    }
+    res.json({ document: doc, verified: allApproved });
+  });
+
+  return r;
+}
+
+export default router;
+EOF
+
+cat > rideapp-server/src/index.ts <<'EOF'
+import express from 'express';
+import http from 'http';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import pinoHttp from 'pino-http';
+import path from 'path';
+import fs from 'fs';
+
+import { config } from './config';
+import { initDb, pool } from './db';
+import { redis } from './matching';
+import { log } from './log';
+
+import authRoutes from './routes/auth';
+import rideRoutes from './routes/rides';
+import driverRoutes from './routes/drivers';
+import pushRoutes from './routes/push';
+import documentRoutes, { adminDocumentsRouter } from './routes/documents';
+import paymentRoutes, { paymentsWebhookRouter } from './routes/payments';
+import { attachWs } from './ws/hub';
+
+async function main() {
+  await initDb();
+  fs.mkdirSync(path.join(process.cwd(), 'uploads'), { recursive: true });
+
+  const app = express();
+  app.use(helmet());
+  app.use(cors({ origin: config.APP_ORIGIN === '*' ? true : config.APP_ORIGIN.split(',') }));
+  app.use(pinoHttp({ logger: log }));
+  app.use(rateLimit({ windowMs: 60_000, max: 120 }));
+  app.use('/auth', rateLimit({ windowMs: 60_000, max: 10 }));
+
+  app.use(paymentsWebhookRouter());
+  app.use(express.json({ limit: '2mb' }));
+
+  app.get('/health', (_req, res) => res.json({ ok: true }));
+  app.get('/ready', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1');
+      await redis.ping();
+      res.json({ ready: true });
+    } catch (e: any) {
+      res.status(503).json({ ready: false, error: e.message });
+    }
+  });
+
+  app.use('/auth', authRoutes);
+  app.use('/rides', rideRoutes);
+  app.use('/drivers', driverRoutes);
+  app.use('/push', pushRoutes);
+  app.use('/documents', documentRoutes);
+  app.use('/payments', paymentRoutes);
+  app.use('/admin/documents', adminDocumentsRouter());
+  app.use('/uploads', express.static(path.join(process.cwd(), 'uploads')));
+
+  const server = http.createServer(app);
+  attachWs(server);
+
+  server.listen(Number(config.PORT), () => log.info(`[api] listening on :${config.PORT}`));
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});
+EOF
+
+# ============================================================
+# MOBILE
+# ============================================================
+
+cat > mobile/package.json <<'EOF'
+{
+  "name": "rideapp",
+  "version": "1.0.0",
+  "main": "node_modules/expo/AppEntry.js",
+  "scripts": {
+    "start": "expo start",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
+    "web": "expo start --web"
+  },
+  "dependencies": {
+    "expo": "~51.0.0",
+    "expo-device": "~6.0.2",
+    "expo-image-picker": "~15.0.7",
+    "expo-location": "~17.0.1",
+    "expo-notifications": "~0.28.9",
+    "expo-status-bar": "~1.12.1",
+    "expo-task-manager": "~11.8.2",
+    "expo-web-browser": "~13.0.3",
+    "react": "18.2.0",
+    "react-native": "0.74.5",
+    "react-native-maps": "1.14.0",
+    "@react-navigation/native": "^6.1.17",
+    "@react-navigation/native-stack": "^6.9.26",
+    "react-native-screens": "~3.31.1",
+    "react-native-safe-area-context": "4.10.5",
+    "@react-native-async-storage/async-storage": "1.23.1",
+    "@stripe/stripe-react-native": "0.37.2",
+    "zustand": "^4.5.2"
+  },
+  "devDependencies": {
+    "@babel/core": "^7.24.0",
+    "@types/react": "~18.2.79",
+    "typescript": "~5.3.3"
+  },
+  "private": true
+}
+EOF
+
+cat > mobile/app.json <<'EOF'
+{
+  "expo": {
+    "name": "RideApp",
+    "slug": "rideapp",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "splash": { "backgroundColor": "#0F766E" },
+    "ios": {
+      "supportsTablet": true,
+      "infoPlist": {
+        "UIBackgroundModes": ["location"],
+        "NSLocationWhenInUseUsageDescription": "We use your location to match you with riders.",
+        "NSLocationAlwaysAndWhenInUseUsageDescription": "Driver mode requires continuous location sharing."
+      }
+    },
+    "android": {
+      "adaptiveIcon": { "backgroundColor": "#0F766E" },
+      "permissions": ["ACCESS_FINE_LOCATION", "ACCESS_BACKGROUND_LOCATION", "FOREGROUND_SERVICE"],
+      "config": { "googleMaps": { "apiKey": "YOUR_GOOGLE_MAPS_KEY" } }
+    },
+    "plugins": ["expo-notifications", "expo-location", "expo-image-picker"]
+  }
+}
+EOF
+
+cat > mobile/babel.config.js <<'EOF'
+module.exports = function (api) {
+  api.cache(true);
+  return { presets: ['babel-preset-expo'] };
+};
+EOF
+
+cat > mobile/tsconfig.json <<'EOF'
+{
+  "extends": "expo/tsconfig.base",
+  "compilerOptions": {
+    "strict": true,
+    "jsx": "react-native",
+    "baseUrl": ".",
+    "paths": { "@/*": ["*"] }
+  }
+}
+EOF
+
+cat > mobile/src/theme/index.ts <<'EOF'
+export type Role = 'rider' | 'driver';
+export type Theme = { primary: string; accent: string; bg: string; card: string; text: string; subtext: string; border: string };
+
+export const riderTheme: Theme = { primary: '#0F766E', accent: '#14B8A6', bg: '#F8FAFC', card: '#FFFFFF', text: '#0F172A', subtext: '#64748B', border: '#E2E8F0' };
+export const driverTheme: Theme = { primary: '#F59E0B', accent: '#FBBF24', bg: '#FFFBEB', card: '#FFFFFF', text: '#0F172A', subtext: '#78716C', border: '#FDE68A' };
+
+export const getTheme = (role: Role): Theme => (role === 'driver' ? driverTheme : riderTheme);
+EOF
+
+cat > mobile/src/api.ts <<'EOF'
+import AsyncStorage from '@react-native-async-storage/async-storage';
+
+const BASE = 'http://YOUR_LAN_IP:4000';
+const WS_BASE = 'ws://YOUR_LAN_IP:4000';
+
+async function token() {
+  const raw = await AsyncStorage.getItem('token');
+  if (!raw) throw new Error('no token');
+  return raw;
+}
+
+async function req(path: string, init: RequestInit = {}) {
+  const t = await token();
+  const res = await fetch(BASE + path, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${t}`, ...(init.headers || {}) },
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(json.error || `http ${res.status}`);
+  return json;
+}
+
+export const api = {
+  async signup(email: string, name: string, password: string, roles: string[]) {
+    const res = await fetch(BASE + '/auth/signup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, name, password, roles }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'signup failed');
+    await AsyncStorage.setItem('token', json.token);
+    return json.user;
+  },
+  async login(email: string, password: string) {
+    const res = await fetch(BASE + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    });
+    const json = await res.json();
+    if (!res.ok) throw new Error(json.error || 'login failed');
+    await AsyncStorage.setItem('token', json.token);
+    return json.user;
+  },
+  me: () => req('/auth/me'),
+  requestRide: (pickup: string, dropoff: string, pickupLat?: number, pickupLng?: number, dropoffLat?: number, dropoffLng?: number) =>
+    req('/rides', { method: 'POST', body: JSON.stringify({ pickup, dropoff, pickupLat, pickupLng, dropoffLat, dropoffLng }) }),
+  estimateFare: (pickupLat: number, pickupLng: number, dropoffLat: number, dropoffLng: number) =>
+    req('/rides/estimate', {
+      method: 'POST',
+      body: JSON.stringify({ pickup: 'a', dropoff: 'b', pickupLat, pickupLng, dropoffLat, dropoffLng }),
+    }),
+  acceptRide: (id: string) => req(`/rides/${id}/accept`, { method: 'POST' }),
+  declineRide: (id: string) => req(`/rides/${id}/decline`, { method: 'POST' }),
+  setStatus: (id: string, status: string) => req(`/rides/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+  goOnline: (lat: number, lng: number) => req('/drivers/online', { method: 'POST', body: JSON.stringify({ lat, lng }) }),
+  goOffline: () => req('/drivers/offline', { method: 'POST' }),
+  updateLocation: (lat: number, lng: number) => req('/drivers/location', { method: 'POST', body: JSON.stringify({ lat, lng }) }),
+  registerPush: (token: string) => req('/push/register', { method: 'POST', body: JSON.stringify({ token }) }),
+  createPaymentIntent: (rideId: string) => req('/payments/intent', { method: 'POST', body: JSON.stringify({ rideId }) }),
+  connectOnboard: () => req('/payments/connect/onboard', { method: 'POST' }),
+  documentsMine: () => req('/documents/mine'),
+};
+
+export async function connectWs(onMessage: (msg: any) => void) {
+  const t = await token();
+  const ws = new WebSocket(`${WS_BASE}/ws?token=${t}`);
+  ws.onmessage = (e) => {
+    try { onMessage(JSON.parse(e.data)); } catch {}
+  };
+  return ws;
+}
+
+export async function uploadDocument(kind: string, uri: string, name = 'doc.jpg', type = 'image/jpeg') {
+  const t = await token();
+  const form = new FormData();
+  form.append('kind', kind);
+  form.append('file', { uri, name, type } as any);
+  const res = await fetch(BASE + '/documents/upload', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${t}` },
+    body: form,
+  });
+  if (!res.ok) throw new Error('upload failed');
+  return res.json();
+}
+
+export { BASE };
+EOF
+
+cat > mobile/src/push.ts <<'EOF'
+import * as Notifications from 'expo-notifications';
+import * as Device from 'expo-device';
+import { Platform } from 'react-native';
+import { api } from './api';
+
+Notifications.setNotificationHandler({
+  handleNotification: async () => ({
+    shouldShowAlert: true,
+    shouldPlaySound: true,
+    shouldSetBadge: false,
+  }),
+});
+
+export async function registerForPush() {
+  if (!Device.isDevice) return;
+  const { status: existing } = await Notifications.getPermissionsAsync();
+  let status = existing;
+  if (existing !== 'granted') {
+    const res = await Notifications.requestPermissionsAsync();
+    status = res.status;
+  }
+  if (status !== 'granted') return;
+
+  const tokenRes = await Notifications.getExpoPushTokenAsync();
+  await api.registerPush(tokenRes.data);
+
+  if (Platform.OS === 'android') {
+    await Notifications.setNotificationChannelAsync('default', {
+      name: 'default',
+      importance: Notifications.AndroidImportance.MAX,
+    });
+  }
+}
+EOF
+
+cat > mobile/src/location/background.ts <<'EOF'
+import * as TaskManager from 'expo-task-manager';
+import * as Location from 'expo-location';
+import { api } from '../api';
+
+export const BG_TASK = 'driver-location-bg';
+
+TaskManager.defineTask(BG_TASK, async ({ data, error }: any) => {
+  if (error) return;
+  const { locations } = data;
+  const latest = locations?.[locations.length - 1];
+  if (!latest) return;
+  try { await api.updateLocation(latest.coords.latitude, latest.coords.longitude); } catch {}
+});
+
+export async function startBackgroundLocation() {
+  const fg = await Location.requestForegroundPermissionsAsync();
+  if (fg.status !== 'granted') throw new Error('foreground permission required');
+  const bg = await Location.requestBackgroundPermissionsAsync();
+  if (bg.status !== 'granted') throw new Error('background permission required');
+
+  await Location.startLocationUpdatesAsync(BG_TASK, {
+    accuracy: Location.Accuracy.Balanced,
+    timeInterval: 10000,
+    distanceInterval: 50,
+    foregroundService: {
+      notificationTitle: 'Driving mode active',
+      notificationBody: 'Sharing your location with riders',
+    },
+  });
+}
+
+export async function stopBackgroundLocation() {
+  const running = await Location.hasStartedLocationUpdatesAsync(BG_TASK);
+  if (running) await Location.stopLocationUpdatesAsync(BG_TASK);
+}
+EOF
+
+cat > mobile/src/store/auth.ts <<'EOF'
+import { create } from 'zustand';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { api } from '../api';
+
+type User = { id: string; name: string; email: string; roles: string[] };
+
+type AuthState = {
+  user: User | null;
+  signIn: (email: string, password: string) => Promise<void>;
+  signUp: (email: string, name: string, password: string) => Promise<void>;
+  signOut: () => Promise<void>;
+  hydrate: () => Promise<void>;
+};
+
+export const useAuth = create<AuthState>((set) => ({
+  user: null,
+  signUp: async (email, name, password) => {
+    const user = await api.signup(email, name, password, ['rider', 'driver']);
+    set({ user });
+  },
+  signIn: async (email, password) => {
+    const user = await api.login(email, password);
+    set({ user });
+  },
+  signOut: async () => {
+    await AsyncStorage.removeItem('token');
+    set({ user: null });
+  },
+  hydrate: async () => {
+    const token = await AsyncStorage.getItem('token');
+    if (!token) return;
+    try {
+      const { user } = await api.me();
+      if (user) set({ user });
+    } catch {}
+  },
+}));
+EOF
+
+cat > mobile/src/store/role.ts <<'EOF'
+import { create } from 'zustand';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Role } from '../theme';
+
+type RoleState = {
+  role: Role;
+  setRole: (r: Role) => Promise<void>;
+  hydrate: () => Promise<void>;
+};
+
+const STORAGE_KEY = 'active_role';
+
+export const useRole = create<RoleState>((set) => ({
+  role: 'rider',
+  setRole: async (role) => {
+    await AsyncStorage.setItem(STORAGE_KEY, role);
+    set({ role });
+  },
+  hydrate: async () => {
+    const saved = (await AsyncStorage.getItem(STORAGE_KEY)) as Role | null;
+    if (saved) set({ role: saved });
+  },
+}));
+EOF
+
+cat > mobile/src/components/ThemedButton.tsx <<'EOF'
+import { Pressable, Text, StyleSheet, ActivityIndicator } from 'react-native';
+import { Theme } from '../theme';
+
+type Props = { label: string; onPress: () => void; theme: Theme; loading?: boolean; variant?: 'solid' | 'outline' };
+
+export default function ThemedButton({ label, onPress, theme, loading, variant = 'solid' }: Props) {
+  const isSolid = variant === 'solid';
+  return (
+    <Pressable
+      onPress={onPress}
+      disabled={loading}
+      style={[styles.base, { backgroundColor: isSolid ? theme.primary : 'transparent', borderColor: theme.primary, borderWidth: isSolid ? 0 : 2, opacity: loading ? 0.6 : 1 }]}
+    >
+      {loading ? <ActivityIndicator color={isSolid ? '#fff' : theme.primary} /> : <Text style={[styles.label, { color: isSolid ? '#fff' : theme.primary }]}>{label}</Text>}
+    </Pressable>
+  );
+}
+
+const styles = StyleSheet.create({
+  base: { paddingVertical: 14, paddingHorizontal: 20, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  label: { fontSize: 16, fontWeight: '700' },
+});
+EOF
+
+cat > mobile/src/screens/AuthScreen.tsx <<'EOF'
+import { useState } from 'react';
+import { View, Text, TextInput, StyleSheet, KeyboardAvoidingView, Platform, Pressable } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useAuth } from '../store/auth';
+import { getTheme } from '../theme';
+import ThemedButton from '../components/ThemedButton';
+
+export default function AuthScreen() {
+  const nav = useNavigation<any>();
+  const signIn = useAuth((s) => s.signIn);
+  const signUp = useAuth((s) => s.signUp);
+  const theme = getTheme('rider');
+
+  const [mode, setMode] = useState<'login' | 'signup'>('signup');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+
+  const submit = async () => {
+    setLoading(true);
+    try {
+      if (mode === 'signup') await signUp(email.trim(), name.trim(), password);
+      else await signIn(email.trim(), password);
+      nav.replace('RolePicker');
+    } catch (e: any) {
+      alert(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.wrap, { backgroundColor: theme.bg }]}>
+      <Text style={[styles.h1, { color: theme.text }]}>{mode === 'signup' ? 'Create account' : 'Welcome back'}</Text>
+      <Text style={[styles.sub, { color: theme.subtext }]}>Sign in to request rides or start driving.</Text>
+
+      {mode === 'signup' && (
+        <TextInput placeholder="Your name" value={name} onChangeText={setName} style={[styles.input, { borderColor: theme.border, color: theme.text }]} placeholderTextColor={theme.subtext} />
+      )}
+      <TextInput placeholder="Email" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" style={[styles.input, { borderColor: theme.border, color: theme.text }]} placeholderTextColor={theme.subtext} />
+      <TextInput placeholder="Password" value={password} onChangeText={setPassword} secureTextEntry style={[styles.input, { borderColor: theme.border, color: theme.text }]} placeholderTextColor={theme.subtext} />
+
+      <ThemedButton label={mode === 'signup' ? 'Create account' : 'Sign in'} onPress={submit} theme={theme} loading={loading} />
+
+      <Pressable onPress={() => setMode(mode === 'signup' ? 'login' : 'signup')}>
+        <Text style={{ textAlign: 'center', color: theme.primary, marginTop: 12 }}>
+          {mode === 'signup' ? 'Already have an account? Sign in' : 'New here? Create account'}
+        </Text>
+      </Pressable>
+    </KeyboardAvoidingView>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1, padding: 24, justifyContent: 'center', gap: 12 },
+  h1: { fontSize: 28, fontWeight: '800', marginBottom: 4 },
+  sub: { fontSize: 15, marginBottom: 24 },
+  input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 16 },
+});
+EOF
+
+cat > mobile/src/screens/RolePicker.tsx <<'EOF'
+import { View, Text, Pressable, StyleSheet } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import { useRole } from '../store/role';
+import { riderTheme, driverTheme } from '../theme';
+
+export default function RolePicker() {
+  const nav = useNavigation<any>();
+  const setRole = useRole((s) => s.setRole);
+
+  const choose = async (r: 'rider' | 'driver') => {
+    await setRole(r);
+    nav.replace(r === 'rider' ? 'RiderHome' : 'DriverHome');
+  };
+
+  return (
+    <View style={styles.wrap}>
+      <Text style={styles.h1}>How do you want to use the app?</Text>
+      <Text style={styles.sub}>You can switch anytime from the menu.</Text>
+
+      <Pressable style={[styles.card, { backgroundColor: riderTheme.primary }]} onPress={() => choose('rider')}>
+        <Text style={styles.cardTitle}>Ride as passenger</Text>
+        <Text style={styles.cardSub}>Request trips, track your driver</Text>
+      </Pressable>
+
+      <Pressable style={[styles.card, { backgroundColor: driverTheme.primary }]} onPress={() => choose('driver')}>
+        <Text style={styles.cardTitle}>Drive & earn</Text>
+        <Text style={styles.cardSub}>Go online, accept trips</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1, padding: 24, justifyContent: 'center', gap: 16, backgroundColor: '#F8FAFC' },
+  h1: { fontSize: 24, fontWeight: '800', color: '#0F172A' },
+  sub: { fontSize: 14, color: '#64748B', marginBottom: 8 },
+  card: { padding: 20, borderRadius: 16 },
+  cardTitle: { color: '#fff', fontSize: 18, fontWeight: '700' },
+  cardSub: { color: '#fff', opacity: 0.9, marginTop: 4 },
+});
+EOF
+
+cat > mobile/src/screens/rider/RideMap.tsx <<'EOF'
+import { useEffect, useRef, useState } from 'react';
+import { View, StyleSheet } from 'react-native';
+import MapView, { Marker, Polyline } from 'react-native-maps';
+import { connectWs } from '../../api';
+
+type Props = { pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number } };
+
+export default function RideMap({ pickup, dropoff }: Props) {
+  const [driver, setDriver] = useState<{ lat: number; lng: number } | null>(null);
+  const mapRef = useRef<MapView | null>(null);
+
+  useEffect(() => {
+    let ws: WebSocket | undefined;
+    connectWs((msg) => {
+      if (msg.type === 'driver_location') setDriver({ lat: msg.lat, lng: msg.lng });
+    }).then((w) => (ws = w));
+    return () => ws?.close();
+  }, []);
+
+  useEffect(() => {
+    if (mapRef.current) {
+      mapRef.current.fitToCoordinates([pickup, dropoff], {
+        edgePadding: { top: 80, right: 60, bottom: 80, left: 60 },
+        animated: true,
+      });
+    }
+  }, [pickup, dropoff]);
+
+  return (
+    <View style={StyleSheet.absoluteFill}>
+      <MapView ref={mapRef} style={StyleSheet.absoluteFill} initialRegion={{ latitude: pickup.lat, longitude: pickup.lng, latitudeDelta: 0.05, longitudeDelta: 0.05 }}>
+        <Marker coordinate={{ latitude: pickup.lat, longitude: pickup.lng }} title="Pickup" pinColor="green" />
+        <Marker coordinate={{ latitude: dropoff.lat, longitude: dropoff.lng }} title="Dropoff" pinColor="red" />
+        {driver && <Marker coordinate={{ latitude: driver.lat, longitude: driver.lng }} title="Driver" />}
+        <Polyline coordinates={[pickup, dropoff].map((p) => ({ latitude: p.lat, longitude: p.lng }))} strokeWidth={4} strokeColor="#0F766E" />
+      </MapView>
+    </View>
+  );
+}
+EOF
+
+cat > mobile/src/screens/rider/PaymentSheet.tsx <<'EOF'
+import { useState } from 'react';
+import { View, Alert } from 'react-native';
+import { useStripe } from '@stripe/stripe-react-native';
+import { api } from '../../api';
+import ThemedButton from '../../components/ThemedButton';
+import { getTheme } from '../../theme';
+
+export default function PaymentSheet({ rideId }: { rideId: string }) {
+  const { initPaymentSheet, presentPaymentSheet } = useStripe();
+  const theme = getTheme('rider');
+  const [loading, setLoading] = useState(false);
+
+  const pay = async () => {
+    setLoading(true);
+    try {
+      const { clientSecret } = await api.createPaymentIntent(rideId);
+      const init = await initPaymentSheet({ paymentIntentClientSecret: clientSecret, merchantDisplayName: 'RideApp' });
+      if (init.error) throw new Error(init.error.message);
+      const res = await presentPaymentSheet();
+      if (res.error) throw new Error(res.error.message);
+      Alert.alert('Payment confirmed');
+    } catch (e: any) {
+      Alert.alert('Payment failed', e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <View style={{ padding: 20 }}>
+      <ThemedButton label="Pay fare" onPress={pay} theme={theme} loading={loading} />
+    </View>
+  );
+}
+EOF
+
+cat > mobile/src/screens/rider/RiderHome.tsx <<'EOF'
+import { useEffect, useState } from 'react';
+import { View, Text, TextInput, StyleSheet, ScrollView } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import * as Location from 'expo-location';
+import { useRole } from '../../store/role';
+import { getTheme } from '../../theme';
+import ThemedButton from '../../components/ThemedButton';
+import { api, connectWs } from '../../api';
+import RideMap from './RideMap';
+import PaymentSheet from './PaymentSheet';
+
+export default function RiderHome() {
+  const nav = useNavigation<any>();
+  const theme = getTheme('rider');
+  const setRole = useRole((s) => s.setRole);
+
+  const [pickup, setPickup] = useState('');
+  const [dropoff, setDropoff] = useState('');
+  const [pickupCoords, setPickupCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [dropoffCoords, setDropoffCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [estimate, setEstimate] = useState<any>(null);
+  const [rideId, setRideId] = useState<string | null>(null);
+  const [status, setStatus] = useState<string>('idle');
+
+  useEffect(() => {
+    (async () => {
+      const perm = await Location.requestForegroundPermissionsAsync();
+      if (perm.status !== 'granted') return;
+      const loc = await Location.getCurrentPositionAsync({});
+      setPickupCoords({ lat: loc.coords.latitude, lng: loc.coords.longitude });
+      setDropoffCoords({ lat: loc.coords.latitude + 0.02, lng: loc.coords.longitude + 0.02 });
+    })();
+  }, []);
+
+  useEffect(() => {
+    let ws: WebSocket | undefined;
+    connectWs((msg) => {
+      if (msg.type === 'ride_accepted') setStatus('accepted');
+      if (msg.type === 'ride_update') setStatus(msg.ride.status);
+    }).then((w) => (ws = w));
+    return () => ws?.close();
+  }, []);
+
+  const preview = async () => {
+    if (!pickupCoords || !dropoffCoords) return;
+    const res = await api.estimateFare(pickupCoords.lat, pickupCoords.lng, dropoffCoords.lat, dropoffCoords.lng);
+    setEstimate(res.estimate);
+  };
+
+  const requestRide = async () => {
+    if (!pickup.trim() || !dropoff.trim()) return;
+    const { ride } = await api.requestRide(
+      pickup, dropoff,
+      pickupCoords?.lat, pickupCoords?.lng,
+      dropoffCoords?.lat, dropoffCoords?.lng
+    );
+    setRideId(ride.id);
+    setStatus('requested');
+  };
+
+  const switchToDriver = async () => {
+    await setRole('driver');
+    nav.replace('DriverHome');
+  };
+
+  return (
+    <ScrollView style={[styles.wrap, { backgroundColor: theme.bg }]} contentContainerStyle={{ padding: 20, gap: 12 }}>
+      {pickupCoords && dropoffCoords ? (
+        <View style={{ height: 280, borderRadius: 16, overflow: 'hidden' }}>
+          <RideMap pickup={pickupCoords} dropoff={dropoffCoords} />
+        </View>
+      ) : (
+        <View style={[styles.hero, { backgroundColor: theme.primary }]}>
+          <Text style={styles.heroTitle}>Where to?</Text>
+          <Text style={styles.heroSub}>Enter pickup and dropoff</Text>
+        </View>
+      )}
+
+      <TextInput placeholder="Pickup location" value={pickup} onChangeText={setPickup} style={[styles.input, { borderColor: theme.border, color: theme.text }]} placeholderTextColor={theme.subtext} />
+      <TextInput placeholder="Dropoff location" value={dropoff} onChangeText={setDropoff} style={[styles.input, { borderColor: theme.border, color: theme.text }]} placeholderTextColor={theme.subtext} />
+
+      <ThemedButton label="Preview fare" onPress={preview} theme={theme} variant="outline" />
+      {estimate && <Text style={{ color: theme.text, fontSize: 18, fontWeight: '700' }}>${(estimate.totalCents / 100).toFixed(2)}</Text>}
+
+      <ThemedButton label="Request ride" onPress={requestRide} theme={theme} />
+
+      {status !== 'idle' && (
+        <View style={[styles.card, { borderColor: theme.border }]}>
+          <Text style={[styles.cardTitle, { color: theme.text }]}>Status: {status}</Text>
+          {status === 'completed' && rideId && <PaymentSheet rideId={rideId} />}
+        </View>
+      )}
+
+      <ThemedButton label="Switch to Driver mode" onPress={switchToDriver} theme={theme} variant="outline" />
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1 },
+  hero: { padding: 20, borderRadius: 16 },
+  heroTitle: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  heroSub: { color: '#fff', opacity: 0.9, marginTop: 4 },
+  input: { borderWidth: 1, borderRadius: 12, padding: 14, fontSize: 16, backgroundColor: '#fff' },
+  card: { borderWidth: 1, borderRadius: 12, padding: 16, backgroundColor: '#fff' },
+  cardTitle: { fontSize: 16, fontWeight: '700' },
+});
+EOF
+
+cat > mobile/src/screens/driver/Documents.tsx <<'EOF'
+import { useState, useEffect } from 'react';
+import { View, Text, ScrollView, Alert, StyleSheet } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
+import { getTheme } from '../../theme';
+import ThemedButton from '../../components/ThemedButton';
+import { api, uploadDocument } from '../../api';
+
+export default function Documents() {
+  const theme = getTheme('driver');
+  const [docs, setDocs] = useState<any[]>([]);
+  const [verified, setVerified] = useState(false);
+
+  const load = async () => {
+    try {
+      const res = await api.documentsMine();
+      setDocs(res.documents ?? []);
+      setVerified(!!res.verified);
+    } catch {}
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const upload = async (kind: 'license' | 'registration' | 'insurance' | 'selfie') => {
+    const pick = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ImagePicker.MediaTypeOptions.Images });
+    if (pick.canceled) return;
+    try {
+      await uploadDocument(kind, pick.assets[0].uri);
+      load();
+    } catch {
+      Alert.alert('Upload failed');
+    }
+  };
+
+  return (
+    <ScrollView style={{ backgroundColor: theme.bg, padding: 20 }}>
+      <Text style={{ color: theme.text, fontSize: 22, fontWeight: '800' }}>Verification</Text>
+      <Text style={{ color: verified ? theme.primary : theme.subtext, marginTop: 4 }}>
+        {verified ? 'Verified ✓' : 'Upload all 4 documents'}
+      </Text>
+
+      {(['license', 'registration', 'insurance', 'selfie'] as const).map((k) => (
+        <View key={k} style={[styles.row, { borderColor: theme.border }]}>
+          <Text style={{ color: theme.text, textTransform: 'capitalize' }}>{k}</Text>
+          <ThemedButton label="Upload" onPress={() => upload(k)} theme={theme} variant="outline" />
+        </View>
+      ))}
+
+      {docs.map((d) => (
+        <View key={d.id} style={[styles.row, { borderColor: theme.border }]}>
+          <Text style={{ color: theme.text }}>{d.kind}</Text>
+          <Text style={{ color: d.status === 'approved' ? 'green' : d.status === 'rejected' ? 'red' : theme.subtext }}>{d.status}</Text>
+        </View>
+      ))}
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderWidth: 1, borderRadius: 12, padding: 12, marginTop: 12, backgroundColor: '#fff' },
+});
+EOF
+
+cat > mobile/src/screens/driver/DriverHome.tsx <<'EOF'
+import { useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, Switch, Alert } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import * as Location from 'expo-location';
+import * as WebBrowser from 'expo-web-browser';
+import { useRole } from '../../store/role';
+import { getTheme } from '../../theme';
+import ThemedButton from '../../components/ThemedButton';
+import { api, connectWs } from '../../api';
+import { startBackgroundLocation, stopBackgroundLocation } from '../../location/background';
+import Documents from './Documents';
+
+export default function DriverHome() {
+  const nav = useNavigation<any>();
+  const theme = getTheme('driver');
+  const setRole = useRole((s) => s.setRole);
+
+  const [online, setOnline] = useState(false);
+  const [earnings, setEarnings] = useState(0);
+  const [offer, setOffer] = useState<null | { id: string; pickup: string; dropoff: string }>(null);
+  const [showDocs, setShowDocs] = useState(false);
+  const wsRef = useRef<WebSocket | null>(null);
+  const intervalRef = useRef<any>(null);
+
+  useEffect(() => {
+    connectWs((msg) => {
+      if (msg.type === 'ride_offer') setOffer({ id: msg.ride.id, pickup: msg.ride.pickup, dropoff: msg.ride.dropoff });
+      if (msg.type === 'ride_update' && msg.ride.status === 'completed') {
+        setEarnings((e) => e + (msg.ride.driver_payout_cents ?? 0) / 100);
+      }
+    }).then((w) => (wsRef.current = w));
+    return () => {
+      wsRef.current?.close();
+      if (intervalRef.current) clearInterval(intervalRef.current);
+    };
+  }, []);
+
+  const toggleOnline = async (value: boolean) => {
+    setOnline(value);
+    if (value) {
+      try {
+        const perm = await Location.requestForegroundPermissionsAsync();
+        if (perm.status !== 'granted') throw new Error('location permission required');
+        const loc = await Location.getCurrentPositionAsync({});
+        await api.goOnline(loc.coords.latitude, loc.coords.longitude);
+        await startBackgroundLocation();
+        intervalRef.current = setInterval(async () => {
+          const l = await Location.getCurrentPositionAsync({});
+          await api.updateLocation(l.coords.latitude, l.coords.longitude);
+        }, 5000);
+      } catch (e: any) {
+        setOnline(false);
+        Alert.alert('Cannot go online', e.message);
+      }
+    } else {
+      if (intervalRef.current) clearInterval(intervalRef.current);
+      await stopBackgroundLocation();
+      await api.goOffline();
+      setOffer(null);
+    }
+  };
+
+  const accept = async () => {
+    if (!offer) return;
+    await api.acceptRide(offer.id);
+    setOffer(null);
+  };
+  const decline = async () => {
+    if (!offer) return;
+    await api.declineRide(offer.id);
+    setOffer(null);
+  };
+
+  const onboard = async () => {
+    try {
+      const { url } = await api.connectOnboard();
+      await WebBrowser.openBrowserAsync(url);
+    } catch (e: any) {
+      Alert.alert('Onboarding failed', e.message);
+    }
+  };
+
+  const switchToRider = async () => {
+    await setRole('rider');
+    nav.replace('RiderHome');
+  };
+
+  if (showDocs) {
+    return (
+      <View style={{ flex: 1, backgroundColor: theme.bg }}>
+        <View style={{ padding: 16 }}>
+          <ThemedButton label="← Back" onPress={() => setShowDocs(false)} theme={theme} variant="outline" />
+        </View>
+        <Documents />
+      </View>
+    );
+  }
+
+  return (
+    <ScrollView style={[styles.wrap, { backgroundColor: theme.bg }]} contentContainerStyle={{ padding: 20, gap: 12 }}>
+      <View style={[styles.hero, { backgroundColor: theme.primary }]}>
+        <Text style={styles.heroTitle}>Driver dashboard</Text>
+        <Text style={styles.heroSub}>{online ? 'You are online' : 'You are offline'}</Text>
+      </View>
+
+      <View style={[styles.row, { borderColor: theme.border }]}>
+        <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>Go online</Text>
+        <Switch value={online} onValueChange={toggleOnline} trackColor={{ true: theme.accent }} />
+      </View>
+
+      <View style={[styles.card, { borderColor: theme.border }]}>
+        <Text style={{ color: theme.subtext }}>Today's earnings</Text>
+        <Text style={{ color: theme.text, fontSize: 28, fontWeight: '800' }}>${earnings.toFixed(2)}</Text>
+      </View>
+
+      {offer && (
+        <View style={[styles.card, { borderColor: theme.accent, borderWidth: 2 }]}>
+          <Text style={{ color: theme.text, fontSize: 16, fontWeight: '700' }}>New ride request</Text>
+          <Text style={{ color: theme.subtext, marginTop: 4 }}>{offer.pickup} → {offer.dropoff}</Text>
+          <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
+            <View style={{ flex: 1 }}><ThemedButton label="Accept" onPress={accept} theme={theme} /></View>
+            <View style={{ flex: 1 }}><ThemedButton label="Decline" onPress={decline} theme={theme} variant="outline" /></View>
+          </View>
+        </View>
+      )}
+
+      <ThemedButton label="Manage verification documents" onPress={() => setShowDocs(true)} theme={theme} variant="outline" />
+      <ThemedButton label="Set up payouts (Stripe)" onPress={onboard} theme={theme} variant="outline" />
+      <ThemedButton label="Switch to Rider mode" onPress={switchToRider} theme={theme} variant="outline" />
+    </ScrollView>
+  );
+}
+
+const styles = StyleSheet.create({
+  wrap: { flex: 1 },
+  hero: { padding: 20, borderRadius: 16 },
+  heroTitle: { color: '#fff', fontSize: 22, fontWeight: '800' },
+  heroSub: { color: '#fff', opacity: 0.9, marginTop: 4 },
+  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', borderWidth: 1, borderRadius: 12, padding: 16, backgroundColor: '#fff' },
+  card: { borderWidth: 1, borderRadius: 12, padding: 16, backgroundColor: '#fff' },
+});
+EOF
+
+cat > mobile/App.tsx <<'EOF'
+import { useEffect } from 'react';
+import { NavigationContainer } from '@react-navigation/native';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { StripeProvider } from '@stripe/stripe-react-native';
+import { useRole } from './src/store/role';
+import { useAuth } from './src/store/auth';
+import { getTheme } from './src/theme';
+import { registerForPush } from './src/push';
+
+import AuthScreen from './src/screens/AuthScreen';
+import RolePicker from './src/screens/RolePicker';
+import RiderHome from './src/screens/rider/RiderHome';
+import DriverHome from './src/screens/driver/DriverHome';
+
+const Stack = createNativeStackNavigator();
+
+export default function App() {
+  const { role, hydrate: hydrateRole } = useRole();
+  const { user, hydrate: hydrateAuth } = useAuth();
+
+  useEffect(() => {
+    hydrateRole();
+    hydrateAuth();
+  }, []);
+
+  useEffect(() => {
+    if (user) registerForPush().catch(() => {});
+  }, [user]);
+
+  const theme = getTheme(role);
+
+  return (
+    <StripeProvider publishableKey="pk_test_xxx" merchantIdentifier="merchant.rideapp">
+      <NavigationContainer
+        theme={{
+          dark: false,
+          colors: {
+            primary: theme.primary,
+            background: theme.bg,
+            card: theme.card,
+            text: theme.text,
+            border: theme.border,
+            notification: theme.accent,
+          },
+        }}
+      >
+        <Stack.Navigator screenOptions={{ headerShown: false }}>
+          {!user ? (
+            <Stack.Screen name="Auth" component={AuthScreen} />
+          ) : (
+            <>
+              <Stack.Screen name="RolePicker" component={RolePicker} />
+              <Stack.Screen name="RiderHome" component={RiderHome} />
+              <Stack.Screen name="DriverHome" component={DriverHome} />
+            </>
+          )}
+        </Stack.Navigator>
+      </NavigationContainer>
+    </StripeProvider>
+  );
+}
+EOF
+
+echo ""
+echo "✅ Files written."
+echo ""
+echo "Next:"
+echo "  1) cd rideapp-server && cp .env .env.local && docker compose up -d && npm install && npm run dev"
+echo "  2) cd ../mobile && npm install"
+echo "  3) Edit mobile/src/api.ts → replace YOUR_LAN_IP with your machine's LAN IP"
+echo "  4) Edit mobile/App.tsx → replace pk_test_xxx with your Stripe publishable key"
+echo "  5) Edit mobile/app.json → replace YOUR_GOOGLE_MAPS_KEY"
+echo "  6) Edit rideapp-server/.env → set JWT_SECRET (32+ chars), ADMIN_SECRET (16+ chars), Stripe keys"
+echo "  7) cd mobile && npx expo start"
