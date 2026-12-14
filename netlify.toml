@@ -4,3 +4,12 @@
   # expected to appear in the browser bundle. Only this exact value is skipped;
   # smart detection stays on for everything else.
   SECRETS_SCAN_SMART_DETECTION_OMIT_VALUES = "AIzaSyDNukW0EpDTzsJw2urmeD4vZurOu4yIDq4"
+  # If VITE_FIREBASE_API_KEY is set in Netlify, its value is inlined into the
+  # bundle on purpose (public Firebase web key), so don't treat it as a leak.
+  SECRETS_SCAN_OMIT_KEYS = "VITE_FIREBASE_API_KEY"
+
+# Single-page app: serve index.html for client-side routes such as /admin.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
