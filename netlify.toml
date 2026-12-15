@@ -1,0 +1,16 @@
+[build]
+  command = "bun run build"
+  publish = "dist"
+
+[build.environment]
+  # The Firebase web API key in firebase-applet-config.json is a public client
+  # identifier (access is enforced by Firestore security rules and Firebase Auth
+  # authorized domains), so it is expected to appear in the browser bundle.
+  # Only this exact value is skipped; smart detection stays on for everything else.
+  SECRETS_SCAN_SMART_DETECTION_OMIT_VALUES = "AIzaSyDNukW0EpDTzsJw2urmeD4vZurOu4yIDq4"
+
+# Single-page app: serve index.html for client-side routes such as /admin.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
