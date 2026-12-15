@@ -55,6 +55,13 @@ function mapFirebaseAuthError(err: unknown): string {
       return 'Invalid admin credentials. If you have not registered the admin password account yet, switch to "First-time setup" below or sign in with Google.';
     case 'auth/email-already-in-use':
       return 'This admin email already has a password account. Switch back to "Sign in" to log in.';
+    case 'auth/unauthorized-domain':
+      return `This site (${window.location.hostname}) is not an authorized domain for Firebase sign-in. Add it in Firebase Console → Authentication → Settings → Authorized domains.`;
+    case 'auth/popup-blocked':
+      return 'The sign-in popup was blocked by the browser. Allow popups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Sign-in was cancelled before it finished.';
     case 'auth/weak-password':
       return 'Password must be at least 6 characters.';
     case 'auth/too-many-requests':
