@@ -4,7 +4,7 @@ import { collection, doc, limit, onSnapshot, query, where } from 'firebase/fires
 import {
   auth,
   db,
-  handleFirestoreError,
+  reportFirestoreError,
   logOut,
   OperationType,
   sendVerificationToUser,
@@ -70,6 +70,8 @@ export default function App() {
   const [resendingEmail, setResendingEmail] = useState(false);
   const [verifyNotice, setVerifyNotice] = useState<string | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [profileRetryTick, setProfileRetryTick] = useState(0);
 
   useEffect(() => {
     const handlePopState = () => setPathname(window.location.pathname);
@@ -101,21 +103,38 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady || !uid || isAdminRoute || !isEmailVerified) return;
+    const currentUser = auth.currentUser;
+    if (!currentUser) return;
     let active = true;
-    ensureUserAndDriverProfiles(firebaseUser!)
+    setProfileError(null);
+    ensureUserAndDriverProfiles(currentUser)
       .then(({ userProfile: up, driverProfile: dp }) => {
         if (!active) return;
         setUserProfile(up);
         setDriverProfile(dp);
         setTab(up.activeRole === 'driver' ? 'driver' : 'rider');
+        // Leave the registration URL once the account is ready.
+        if (window.location.pathname.startsWith('/register')) {
+          window.history.replaceState({}, '', '/');
+          setPathname('/');
+        }
       })
       .catch((err) => {
         console.error(err);
+        if (!active) return;
+        let message = err instanceof Error ? err.message : String(err);
+        try {
+          const parsed = JSON.parse(message);
+          if (parsed && typeof parsed.error === 'string') message = parsed.error;
+        } catch {
+          // plain message
+        }
+        setProfileError(message || 'Unable to load your profile.');
       });
     return () => {
       active = false;
     };
-  }, [authReady, uid, isAdminRoute, isEmailVerified, emailVerifyTick, firebaseUser]);
+  }, [authReady, uid, isAdminRoute, isEmailVerified, emailVerifyTick, profileRetryTick]);
 
   useEffect(() => {
     if (!authReady || !uid || isAdminRoute || !isEmailVerified) return;
@@ -137,7 +156,7 @@ export default function App() {
             setTariffs(DEFAULT_TARIFF_CONFIG);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'config/tariffs')
+        (err) => reportFirestoreError(err, OperationType.GET, 'config/tariffs')
       )
     );
 
@@ -147,7 +166,7 @@ export default function App() {
         (snap) => {
           if (snap.exists()) setUserProfile(snap.data() as UserProfile);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+        (err) => reportFirestoreError(err, OperationType.GET, `users/${uid}`)
       )
     );
 
@@ -157,7 +176,7 @@ export default function App() {
         (snap) => {
           if (snap.exists()) setDriverProfile(snap.data() as DriverProfile);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `driver_profiles/${uid}`)
+        (err) => reportFirestoreError(err, OperationType.GET, `driver_profiles/${uid}`)
       )
     );
 
@@ -167,7 +186,7 @@ export default function App() {
         (snap) => {
           setOnlineDrivers(snap.docs.map((d) => d.data() as DriverProfile));
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'driver_profiles')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'driver_profiles')
       )
     );
 
@@ -179,7 +198,7 @@ export default function App() {
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setRiderRides(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'rides')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'rides')
       )
     );
 
@@ -191,7 +210,7 @@ export default function App() {
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setDriverRides(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'rides')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'rides')
       )
     );
 
@@ -203,7 +222,7 @@ export default function App() {
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setOpenOffers(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'rides')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'rides')
       )
     );
 
@@ -215,7 +234,7 @@ export default function App() {
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setMyDocuments(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'driver_documents')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'driver_documents')
       )
     );
 
@@ -227,7 +246,7 @@ export default function App() {
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setMyPayments(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'payments')
       )
     );
 
@@ -237,7 +256,7 @@ export default function App() {
         (snap) => {
           setMyIdentityVerification(snap.exists() ? (snap.data() as IdentityVerification) : null);
         },
-        (err) => handleFirestoreError(err, OperationType.GET, `identity_verifications/${uid}`)
+        (err) => reportFirestoreError(err, OperationType.GET, `identity_verifications/${uid}`)
       )
     );
 
@@ -293,7 +312,7 @@ export default function App() {
   }
 
   if (!firebaseUser) {
-    return <AuthGate />;
+    return <AuthGate pathname={pathname} onNavigate={navigateTo} />;
   }
 
   if (!firebaseUser.emailVerified) {
@@ -401,6 +420,34 @@ export default function App() {
   }
 
   if (!userProfile || !driverProfile) {
+    if (profileError) {
+      return (
+        <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl p-8 space-y-4">
+            <h1 className="text-lg font-bold text-slate-900">We couldn't load your profile</h1>
+            <p className="text-sm text-slate-600 leading-relaxed break-words" role="alert">
+              {profileError}
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setProfileRetryTick((t) => t + 1)}
+                className="w-full py-2.5 px-4 rounded-xl bg-teal-700 text-white text-sm font-semibold hover:bg-teal-800 transition-colors"
+              >
+                Try again
+              </button>
+              <button
+                type="button"
+                onClick={() => logOut()}
+                className="w-full py-2 px-4 text-xs font-medium text-slate-500 hover:text-slate-900 transition-colors"
+              >
+                Sign out
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
         <div className="text-sm font-medium text-slate-500">Loading your RideApp profile...</div>
@@ -410,7 +457,12 @@ export default function App() {
 
   const switchRole = async (next: 'rider' | 'driver') => {
     setTab(next);
-    await setActiveRole(userProfile.uid, next);
+    try {
+      await setActiveRole(userProfile.uid, next);
+    } catch (err) {
+      // The tab already switched locally; the saved preference will retry next time.
+      console.error(err);
+    }
   };
 
   const navItems: { key: WorkspaceTab; label: string }[] = [

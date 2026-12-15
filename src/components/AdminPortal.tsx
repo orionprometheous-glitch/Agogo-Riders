@@ -4,7 +4,7 @@ import { collection, doc, limit, onSnapshot, query } from 'firebase/firestore';
 import { ArrowLeft, KeyRound, Lock, MailCheck, RefreshCw, ShieldAlert } from 'lucide-react';
 import {
   db,
-  handleFirestoreError,
+  reportFirestoreError,
   logOut,
   OperationType,
   registerAdminWithEmail,
@@ -112,7 +112,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
             setTariffs(DEFAULT_TARIFF_CONFIG);
           }
         },
-        (err) => handleFirestoreError(err, OperationType.GET, 'config/tariffs')
+        (err) => reportFirestoreError(err, OperationType.GET, 'config/tariffs')
       )
     );
 
@@ -124,7 +124,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setAdminDocs(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'driver_documents')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'driver_documents')
       )
     );
 
@@ -136,7 +136,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
           rows.sort((a, b) => tsMillis(b.updatedAt) - tsMillis(a.updatedAt));
           setAdminIdentityQueue(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'identity_verifications')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'identity_verifications')
       )
     );
 
@@ -144,7 +144,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
       onSnapshot(
         query(collection(db, 'driver_profiles'), limit(50)),
         (snap) => setAdminDrivers(snap.docs.map((d) => d.data() as DriverProfile)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'driver_profiles')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'driver_profiles')
       )
     );
 
@@ -152,7 +152,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
       onSnapshot(
         query(collection(db, 'users'), limit(50)),
         (snap) => setAdminUsers(snap.docs.map((d) => d.data() as UserProfile)),
-        (err) => handleFirestoreError(err, OperationType.LIST, 'users')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'users')
       )
     );
 
@@ -164,7 +164,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setAdminRides(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'rides')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'rides')
       )
     );
 
@@ -176,7 +176,7 @@ export function AdminPortal({ firebaseUser, authReady, onNavigateHome }: AdminPo
           rows.sort((a, b) => tsMillis(b.createdAt) - tsMillis(a.createdAt));
           setAdminPayments(rows);
         },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'payments')
+        (err) => reportFirestoreError(err, OperationType.LIST, 'payments')
       )
     );
 
