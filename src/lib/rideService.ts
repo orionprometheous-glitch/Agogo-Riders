@@ -35,6 +35,38 @@ export const ADMIN_EMAIL = 'fodekwasventures@gmail.com';
 
 export const PHONE_REGEX = /^[+0-9()\s\-]{7,25}$/;
 
+const PENDING_ROLE_KEY = 'rideapp_pending_role';
+const PENDING_CITY_KEY = 'rideapp_pending_city';
+const CITY_KEYS: CityKey[] = ['accra', 'lagos', 'nyc', 'default'];
+
+/**
+ * Remembers which registration page (rider or driver) the user signed up from,
+ * so their first profile opens in the right workspace. Stored before sign-in
+ * because Google sign-in can create the profile before the popup promise resolves.
+ */
+export function rememberRegistrationChoice(role: Role, city?: CityKey | null) {
+  if (typeof window === 'undefined') return;
+  window.localStorage.setItem(PENDING_ROLE_KEY, role);
+  if (city) window.localStorage.setItem(PENDING_CITY_KEY, city);
+  else window.localStorage.removeItem(PENDING_CITY_KEY);
+}
+
+function readRegistrationChoice(): { role: Role | null; city: CityKey | null } {
+  if (typeof window === 'undefined') return { role: null, city: null };
+  const role = window.localStorage.getItem(PENDING_ROLE_KEY);
+  const city = window.localStorage.getItem(PENDING_CITY_KEY) as CityKey | null;
+  return {
+    role: role === 'rider' || role === 'driver' ? role : null,
+    city: city && CITY_KEYS.includes(city) ? city : null,
+  };
+}
+
+function clearRegistrationChoice() {
+  if (typeof window === 'undefined') return;
+  window.localStorage.removeItem(PENDING_ROLE_KEY);
+  window.localStorage.removeItem(PENDING_CITY_KEY);
+}
+
 export function normalizePhone(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim().slice(0, 25);
@@ -56,6 +88,7 @@ export async function ensureUserAndDriverProfiles(
   if (!storedPhone && typeof window !== 'undefined') {
     storedPhone = normalizePhone(window.localStorage.getItem(`rideapp_pending_phone_${uid}`));
   }
+  const registration = readRegistrationChoice();
 
   const userRef = doc(db, 'users', uid);
   let userProfile: UserProfile;
@@ -67,7 +100,7 @@ export async function ensureUserAndDriverProfiles(
         email,
         phoneNumber: storedPhone ?? normalizePhone(user.phoneNumber) ?? null,
         name: displayName,
-        activeRole: 'rider',
+        activeRole: registration.role ?? 'rider',
         stripeConnected: false,
         identityVerified: false,
         identityStatus: 'unverified',
@@ -114,14 +147,15 @@ export async function ensureUserAndDriverProfiles(
   try {
     const dSnap = await getDoc(driverRef);
     if (!dSnap.exists()) {
+      const driverCity: CityKey = registration.city ?? 'accra';
       driverProfile = {
         driverId: uid,
         driverName: displayName,
         verified: false,
         online: false,
-        lat: CITIES.accra.center.lat,
-        lng: CITIES.accra.center.lng,
-        city: 'accra',
+        lat: CITIES[driverCity].center.lat,
+        lng: CITIES[driverCity].center.lng,
+        city: driverCity,
         earningsCents: 0,
       };
       await setDoc(driverRef, {
@@ -135,6 +169,7 @@ export async function ensureUserAndDriverProfiles(
     handleFirestoreError(err, OperationType.WRITE, `driver_profiles/${uid}`);
   }
 
+  clearRegistrationChoice();
   return { userProfile: userProfile!, driverProfile: driverProfile! };
 }
 

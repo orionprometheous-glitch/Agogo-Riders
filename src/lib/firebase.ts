@@ -67,12 +67,12 @@ export interface FirestoreErrorInfo {
   };
 }
 
-export function handleFirestoreError(
+function buildFirestoreErrorInfo(
   error: unknown,
   operationType: OperationType,
   path: string | null
-): never {
-  const errInfo: FirestoreErrorInfo = {
+): FirestoreErrorInfo {
+  return {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
       userId: auth.currentUser?.uid,
@@ -89,6 +89,27 @@ export function handleFirestoreError(
     operationType,
     path,
   };
+}
+
+/** Logs a Firestore failure and rethrows it (for awaited writes/reads). */
+export function handleFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): never {
+  const errInfo = buildFirestoreErrorInfo(error, operationType, path);
   console.error('Firestore Error: ', JSON.stringify(errInfo));
   throw new Error(JSON.stringify(errInfo));
+}
+
+/**
+ * Logs a Firestore failure without throwing. Use in real-time listener error
+ * callbacks, where a thrown error is uncaught and can't be handled by the UI.
+ */
+export function reportFirestoreError(
+  error: unknown,
+  operationType: OperationType,
+  path: string | null
+): void {
+  console.error('Firestore Error: ', JSON.stringify(buildFirestoreErrorInfo(error, operationType, path)));
 }

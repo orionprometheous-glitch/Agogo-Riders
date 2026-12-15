@@ -14,3 +14,9 @@
   from = "/*"
   to = "/index.html"
   status = 200
+
+# Local development: `bun run dev` starts Vite on port 3000.
+[dev]
+  command = "bun run dev"
+  targetPort = 3000
+  port = 8889
