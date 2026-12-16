@@ -9,8 +9,39 @@
   # Only this exact value is skipped; smart detection stays on for everything else.
   SECRETS_SCAN_SMART_DETECTION_OMIT_VALUES = "AIzaSyDNukW0EpDTzsJw2urmeD4vZurOu4yIDq4"
 
+[dev]
+  command = "bun run dev"
+  targetPort = 3000
+  port = 8889
+
 # Single-page app: serve index.html for client-side routes such as /admin.
 [[redirects]]
   from = "/*"
   to = "/index.html"
   status = 200
+
+# PWA: the service worker and manifest must never be served stale, or installed
+# apps (including store packages built with PWABuilder) won't pick up updates.
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Service-Worker-Allowed = "/"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+# Digital Asset Links (Android / Play Store) and Apple app-site association.
+[[headers]]
+  for = "/.well-known/*"
+  [headers.values]
+    Content-Type = "application/json"
+    Access-Control-Allow-Origin = "*"
+
+[[headers]]
+  for = "/icons/*"
+  [headers.values]
+    Cache-Control = "public, max-age=604800"
