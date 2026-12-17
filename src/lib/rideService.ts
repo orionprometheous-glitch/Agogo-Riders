@@ -49,7 +49,7 @@ export async function ensureUserAndDriverProfiles(
   driverProfile: DriverProfile;
 }> {
   const uid = user.uid;
-  const displayName = (user.displayName || user.email?.split('@')[0] || 'RideApp User').slice(0, 100);
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'PragiaRiders User').slice(0, 100);
   const email = (user.email || 'user@rideapp.local').slice(0, 200);
 
   let storedPhone: string | null = normalizePhone(pendingPhone);
@@ -533,7 +533,7 @@ export async function submitIdentityVerification(params: {
 
     const payload = {
       uid: params.uid,
-      userName: params.userName.trim().slice(0, 100) || 'RideApp User',
+      userName: params.userName.trim().slice(0, 100) || 'PragiaRiders User',
       userEmail: params.userEmail.trim().slice(0, 200),
       phoneNumber: cleanPhone,
       roleAtSubmission: params.roleAtSubmission,

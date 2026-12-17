@@ -23,7 +23,7 @@ export function PWAInstallButton({ variant = 'default' }: PWAInstallButtonProps)
     return (
       <button type="button" onClick={install} className={buttonClass}>
         <Download className="w-3.5 h-3.5" />
-        <span>Install RideApp</span>
+        <span>Install PragiaRiders</span>
       </button>
     );
   }
@@ -44,7 +44,7 @@ export function PWAInstallButton({ variant = 'default' }: PWAInstallButtonProps)
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
             <div className="w-full max-w-sm rounded-2xl border border-slate-200 bg-white p-6 shadow-xl">
               <div className="flex items-start justify-between gap-4">
-                <h3 className="text-base font-bold text-slate-900">Install RideApp on iOS</h3>
+                <h3 className="text-base font-bold text-slate-900">Install PragiaRiders on iOS</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
