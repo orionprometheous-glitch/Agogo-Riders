@@ -117,7 +117,7 @@ export function AuthGate() {
     <div className="min-h-screen bg-slate-50 flex flex-col">
       <header className="max-w-7xl w-full mx-auto px-6 py-5 flex items-center justify-between border-b border-slate-200/80">
         <span className="text-xl font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0">
-          RideApp
+          Pragia Riders
         </span>
         <button
           type="button"

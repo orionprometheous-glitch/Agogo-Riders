@@ -1,4 +1,4 @@
-# RideApp Security Specification (Phase 0 TDD)
+# Pragia Riders Security Specification (Phase 0 TDD)
 
 ## 1. Data Invariants
 1. A user profile at `/users/{userId}` can only be read or modified by its owner (`request.auth.uid == userId`) or a verified admin.

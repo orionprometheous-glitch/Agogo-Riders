@@ -287,7 +287,7 @@ export default function App() {
   if (!authReady) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm font-medium text-slate-500">Loading RideApp...</div>
+        <div className="text-sm font-medium text-slate-500">Loading Pragia Riders...</div>
       </div>
     );
   }
@@ -353,7 +353,7 @@ export default function App() {
                   for phone <strong className="text-slate-900 font-mono-nums">{pendingPhone}</strong>
                 </>
               ) : null}
-              . Confirm your email to activate your RideApp profile and proceed to verification.
+              . Confirm your email to activate your Pragia Riders profile and proceed to verification.
             </p>
           </div>
 
@@ -403,7 +403,7 @@ export default function App() {
   if (!userProfile || !driverProfile) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center">
-        <div className="text-sm font-medium text-slate-500">Loading your RideApp profile...</div>
+        <div className="text-sm font-medium text-slate-500">Loading your Pragia Riders profile...</div>
       </div>
     );
   }
@@ -434,7 +434,7 @@ export default function App() {
             }}
             className="text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
           >
-            RideApp
+            Pragia Riders
           </a>
 
           <nav className="flex items-center gap-6 text-sm font-medium" aria-label="Workspace">
@@ -513,7 +513,7 @@ export default function App() {
       </main>
 
       <footer className="max-w-7xl w-full mx-auto px-6 py-4 flex items-center justify-between gap-4 border-t border-slate-200/70 text-xs text-slate-500">
-        <span>RideApp</span>
+        <span>Pragia Riders</span>
         <PWAInstallButton variant="subtle" />
       </footer>
 
