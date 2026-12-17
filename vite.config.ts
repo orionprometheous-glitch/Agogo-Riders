@@ -28,6 +28,7 @@ export default defineConfig(() => {
           theme_color: '#0F766E',
           background_color: '#F8FAFC',
           display: 'standalone',
+          orientation: 'portrait',
           start_url: '/',
           scope: '/',
           icons: [
@@ -48,6 +49,22 @@ export default defineConfig(() => {
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
+            },
+          ],
+          screenshots: [
+            {
+              src: '/screenshots/mobile-390x844.png',
+              sizes: '390x844',
+              type: 'image/png',
+              form_factor: 'narrow',
+              label: 'Request rides or drive on one unified dispatch network',
+            },
+            {
+              src: '/screenshots/desktop-1280x720.png',
+              sizes: '1280x720',
+              type: 'image/png',
+              form_factor: 'wide',
+              label: 'Rider and driver registration with verified accounts',
             },
           ],
         },
