@@ -1,5 +1,5 @@
 {
-  "name": "RideApp",
+  "name": "Pragia Riders",
   "description": "Dual-role mobility platform for riders, verified drivers, real-time dispatch, fare estimation, and trip settlements.",
   "requestFramePermissions": ["geolocation"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
