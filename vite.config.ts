@@ -21,8 +21,8 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'RideApp Mobility & Dispatch',
-          short_name: 'RideApp',
+          name: 'PragiaRiders Mobility & Dispatch',
+          short_name: 'PragiaRiders',
           description:
             'Dual-role mobility platform for riders, verified drivers, real-time dispatch, fare estimation, and trip settlements.',
           theme_color: '#0F766E',

@@ -250,7 +250,7 @@ export function IdentityVerificationPanel({
           <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-700" />
           <span>
             Identity verified. You are cleared to{' '}
-            {role === 'driver' ? 'go online and accept rides' : 'request rides'} on RideApp.
+            {role === 'driver' ? 'go online and accept rides' : 'request rides'} on PragiaRiders.
           </span>
         </div>
       )}
